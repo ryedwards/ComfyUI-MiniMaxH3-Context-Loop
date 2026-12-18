@@ -73,7 +73,7 @@ class MiniMaxH3UpscaleVideoFile:
                 "output_scale": ("FLOAT", {
                     "default": 2.0, "min": 0.25, "max": 8.0, "step": 0.05,
                     "tooltip": "Final size relative to the source video. A 4x model "
-                               "with 2.0 upscales 4x, then lanczos-resizes down to 2x."}),
+                               "with 2.0 upscales 4x, then resizes down to 2x."}),
                 "crf": ("INT", {
                     "default": 17, "min": 0, "max": 51,
                     "tooltip": "x264 quality; lower is better and larger."}),
@@ -82,6 +82,11 @@ class MiniMaxH3UpscaleVideoFile:
                 "enabled": ("BOOLEAN", {
                     "default": True,
                     "tooltip": "Off passes the source path straight through."}),
+                "resize_method": (["bicubic", "lanczos"], {
+                    "default": "bicubic",
+                    "tooltip": "How the model output is resized to output_scale. bicubic runs "
+                               "antialiased on the GPU; lanczos runs on the CPU and is "
+                               "about 4x slower overall."}),
             },
         }
 
@@ -92,13 +97,7 @@ class MiniMaxH3UpscaleVideoFile:
     CATEGORY = "MiniMax H3/Chain"
 
     def upscale(self, video_path, upscale_model, output_scale, crf, preset,
-                filename_prefix, enabled):
-        with torch.inference_mode():
-            return self._upscale(video_path, upscale_model, output_scale, crf,
-                                 preset, filename_prefix, enabled)
-
-    def _upscale(self, video_path, upscale_model, output_scale, crf, preset,
-                 filename_prefix, enabled):
+                filename_prefix, enabled, resize_method="bicubic"):
         video_path = (video_path or "").strip().strip('"')
         if not enabled:
             return {"ui": {"text": [video_path]}, "result": (video_path,)}
@@ -152,7 +151,7 @@ class MiniMaxH3UpscaleVideoFile:
 
         frame_bytes = src_w * src_h * 3
         pbar = comfy.utils.ProgressBar(info["frames"] or 1)
-        tile, overlap = 512, 32
+        tile, overlap = None, 32
         done = 0
         ok = False
         try:
@@ -164,22 +163,30 @@ class MiniMaxH3UpscaleVideoFile:
                 frame = torch.frombuffer(bytearray(raw), dtype=torch.uint8)
                 frame = frame.view(1, src_h, src_w, 3).movedim(-1, 1)
                 frame = frame.to(device).float() / 255.0
+                # Whole frame first; on OOM fall back to tiles, halving them as needed.
                 while True:
                     try:
-                        up = comfy.utils.tiled_scale(
-                            frame, lambda a: upscale_model(a.float()),
-                            tile_x=tile, tile_y=tile, overlap=overlap,
-                            upscale_amount=model_scale, output_device=device)
+                        if tile is None:
+                            up = upscale_model(frame)
+                        else:
+                            up = comfy.utils.tiled_scale(
+                                frame, lambda a: upscale_model(a.float()),
+                                tile_x=tile, tile_y=tile, overlap=overlap,
+                                upscale_amount=model_scale, output_device=device)
                         break
                     except Exception as exc:
                         model_management.raise_non_oom(exc)
-                        tile //= 2
+                        tile = 512 if tile is None else tile // 2
                         if tile < 128:
                             raise
                 up = up.clamp(0.0, 1.0)
                 if up.shape[-1] != dst_w or up.shape[-2] != dst_h:
-                    up = comfy.utils.common_upscale(
-                        up.cpu(), dst_w, dst_h, "lanczos", "disabled")
+                    if resize_method == "lanczos":
+                        up = comfy.utils.common_upscale(
+                            up.cpu(), dst_w, dst_h, "lanczos", "disabled")
+                    else:
+                        up = torch.nn.functional.interpolate(
+                            up, size=(dst_h, dst_w), mode="bicubic", antialias=True)
                 out = (up[0].movedim(0, -1).float().clamp(0.0, 1.0) * 255.0
                        ).round_().to(torch.uint8).cpu().numpy()
                 encoder.stdin.write(np.ascontiguousarray(out).tobytes())
