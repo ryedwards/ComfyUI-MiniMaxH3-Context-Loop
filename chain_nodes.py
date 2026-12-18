@@ -324,8 +324,12 @@ DISPOSABLE_PREFIX_CONTINUATION_MODES = frozenset((
     "tapered_av", "drift_control_av", "color_stable_drift_av"))
 DRIFT_CONTROL_CONTINUATION_MODES = frozenset((
     "drift_control_av", "color_stable_drift_av"))
-LATENT_COLOR_CARRY_CONTINUATION_MODES = frozenset((
-    "color_stable_drift_av",))
+# LOCAL PATCH: the scene-one colour carry corrects only the carried prefix,
+# which assembly trims, so the next scene starts in the corrected colour while
+# the master still shows the uncorrected predecessor: a visible step at every
+# join where the carry is non-neutral. color_stable_drift_av now runs exactly
+# like drift_control_av.
+LATENT_COLOR_CARRY_CONTINUATION_MODES = frozenset()
 RGB_PROXY_GUIDE_MODES = frozenset((
     "guide", "tone_carry_guide", "tapered_guide"))
 REFERENCE_AUDIO_TIMELINE_MODES = ("standalone", "source_timeline")
