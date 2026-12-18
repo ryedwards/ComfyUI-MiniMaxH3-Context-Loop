@@ -26,15 +26,6 @@ from .contracts_v05 import LATENT_COLOR_CARRY_RECIPE
 
 _STATS_VERSION = "h3_latent_color_stats_v1"
 
-# LOCAL PATCH (contrast carry): the stock recipe corrects only exposure and
-# saturation, but recursive H3 continuation mainly grows CONTRAST (crushed
-# shadows, blown highlights). Pull the carried prefix's luma spread
-# (p90 - p10) back toward scene one, bounded per scene.
-CONTRAST_CARRY_STRENGTH = 0.75
-CONTRAST_CARRY_MIN_GAIN = 0.90
-CONTRAST_CARRY_MAX_GAIN = 1.05
-CONTRAST_CARRY_DEADBAND = 0.01
-
 
 def _validated_stats(value: Any, usage: str) -> dict[str, Any]:
     if not isinstance(value, dict) or value.get("version") != _STATS_VERSION:
@@ -148,29 +139,10 @@ def scene_color_transform(
     return luma_shift / 255.0, 1.0 + saturation_delta
 
 
-def scene_contrast_transform(anchor: Any, current: Any) -> tuple[float, float]:
-    """LOCAL PATCH: return (contrast gain, pivot 0..1) toward scene one."""
-    target = _validated_stats(anchor, "H3 latent color anchor")
-    source = _validated_stats(current, "H3 latent color source")
-    t10, _t50, t90 = (float(item) for item in target["luma_percentiles"])
-    s10, s50, s90 = (float(item) for item in source["luma_percentiles"])
-    source_spread = s90 - s10
-    target_spread = t90 - t10
-    if source_spread < 8.0 or target_spread < 8.0:
-        return 1.0, s50 / 255.0
-    gain = 1.0 + (target_spread / source_spread - 1.0) * CONTRAST_CARRY_STRENGTH
-    gain = max(CONTRAST_CARRY_MIN_GAIN, min(CONTRAST_CARRY_MAX_GAIN, gain))
-    if abs(gain - 1.0) < CONTRAST_CARRY_DEADBAND:
-        gain = 1.0
-    return float(gain), s50 / 255.0
-
-
 def apply_rgb_color_transform(
     frames: torch.Tensor,
     brightness: float,
     saturation: float,
-    contrast: float = 1.0,
-    pivot: float = 0.5,
 ) -> torch.Tensor:
     """Apply a Rec.709 luma-preserving saturation and exposure adjustment."""
     if not torch.is_tensor(frames) or frames.ndim != 4:
@@ -180,8 +152,6 @@ def apply_rgb_color_transform(
     luma = (rgb[..., 0:1] * 0.2126 + rgb[..., 1:2] * 0.7152 +
             rgb[..., 2:3] * 0.0722)
     corrected = luma + (rgb - luma) * float(saturation)
-    if abs(float(contrast) - 1.0) > 1e-6:
-        corrected = (corrected - float(pivot)) * float(contrast) + float(pivot)
     corrected = torch.clamp(corrected + float(brightness), 0.0, 1.0)
     result[..., :3] = corrected.to(
         device=result.device, dtype=result.dtype)
@@ -239,18 +209,15 @@ def apply_delta_vae_color_carry(
 
     brightness, saturation = scene_color_transform(
         anchor_stats, current_stats, settings)
-    contrast, pivot = scene_contrast_transform(anchor_stats, current_stats)
     summary = {
         "version": str(settings["version"]),
         "applied": False,
         "brightness": float(brightness),
         "saturation": float(saturation),
-        "contrast": float(contrast),
         "video_steps": steps,
         "audio": "unchanged",
     }
-    if (abs(brightness) < (0.5 / 255.0) and abs(saturation - 1.0) < 0.005
-            and abs(contrast - 1.0) < 1e-6):
+    if abs(brightness) < (0.5 / 255.0) and abs(saturation - 1.0) < 0.005:
         return video_prefix.detach().contiguous().clone(), summary
 
     decoded = vae.decode(video_prefix)
@@ -273,7 +240,7 @@ def apply_delta_vae_color_carry(
 
     baseline = vae.encode(decoded)
     corrected_rgb = apply_rgb_color_transform(
-        decoded, brightness, saturation, contrast, pivot)
+        decoded, brightness, saturation)
     corrected = vae.encode(corrected_rgb)
     expected_shape = tuple(video_prefix.shape)
     if (not torch.is_tensor(baseline) or not torch.is_tensor(corrected)
@@ -304,7 +271,6 @@ __all__ = [
     "apply_delta_vae_color_carry",
     "apply_rgb_color_transform",
     "scene_color_transform",
-    "scene_contrast_transform",
     "temporal_delta_weights",
     "tensor_scene_color_stats",
 ]

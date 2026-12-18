@@ -753,11 +753,10 @@ def apply_masked_prefix(
     if latent_color_summary is not None:
         mask_summary += (
             "; scene-one latent color delta %s, brightness %+.4f, "
-            "saturation %.4f, contrast %.4f, audio unchanged" %
+            "saturation %.4f, audio unchanged" %
             ("applied" if latent_color_summary.get("applied") else "neutral",
              float(latent_color_summary.get("brightness", 0.0)),
-             float(latent_color_summary.get("saturation", 1.0)),
-             float(latent_color_summary.get("contrast", 1.0))))
+             float(latent_color_summary.get("saturation", 1.0))))
     _LOG.info(
         "h3_masked_prefix: preserved %d target frames = %d video steps / %d "
         "audio steps (%.3fs, video from %s, audio from %s); %s; target %d "
